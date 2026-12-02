@@ -132,6 +132,8 @@ Write `scenes/<name>.js`. Read `look.md` (shot rules) and `api.md` (what you can
 
 Optional live view: `node render.mjs preview` (start it in the background); the person opens the printed address and clicks to play with sound.
 
+The renderer uses the computer's GPU when it has one and falls back to the CPU (SwiftShader) when it does not. Every render prints `GPU: …` or `GPU: none`, and `node render.mjs gpu` prints the renderer it would use and exits.
+
 ## Voice files
 
 The only three voice routes are the ones in step 4: the downloaded Kokoro Windows app, Google AI Studio in the browser, or the person's own audio file. No API key, `.env`, or other voice service is part of this skill. Never ask the person for a key, and never ask them to paste a key into the chat.

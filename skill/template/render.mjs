@@ -37,7 +37,7 @@ const cmd = process.argv[2] ?? 'help'
 const hasFfmpeg = () => spawnSync(FF, ['-version']).status === 0
 
 if (cmd === 'help') {
-  console.log('Usage: node render.mjs check | stills [t1,t2,...] | video | preview | history')
+  console.log('Usage: node render.mjs check | stills [t1,t2,...] | video | preview | history | gpu')
   process.exit(0)
 }
 if (cmd === 'history') { printHistory(); process.exit(0) }
@@ -56,11 +56,29 @@ if (cmd === 'preview') {
   let puppeteer
   try { puppeteer = (await import('puppeteer')).default } catch { console.error('Missing packages. Run: npm i'); process.exit(1) }
   await new Promise((r) => server.listen(0, '127.0.0.1', r))   // 127.0.0.1, not localhost: on Windows localhost can resolve to IPv6 (::1) and the page load aborts
-  const gl = process.env.FK_GL ?? (process.platform === 'darwin' ? '--use-angle=metal' : '--use-angle=swiftshader')
-  let browser
-  try { browser = await puppeteer.launch({ headless: true, protocolTimeout: 600000, args: ['--enable-webgl', '--ignore-gpu-blocklist', gl, '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'] }) }
-  catch (e) { console.error(`FAIL: the rendering browser could not start (${String(e.message).split('\n')[0]}). Set PUPPETEER_EXECUTABLE_PATH to your Chrome/Edge exe, or run: node setup.mjs   (it installs a browser), then run the same command again.`); process.exit(1) }
-  const page = await browser.newPage()
+  // Frames are drawn on the GPU when the machine has one (several times faster); SwiftShader (CPU) is the fallback.
+  const gl = process.env.FK_GL ?? (process.platform === 'darwin' ? '--use-angle=metal' : process.platform === 'win32' ? '--use-angle=d3d11' : '--use-angle=vulkan')
+  const launch = (backend) => puppeteer.launch({ headless: true, protocolTimeout: 600000, args: ['--enable-webgl', '--ignore-gpu-blocklist', '--use-gl=angle', backend, '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'] })
+  const renderer = (p) => p.evaluate(() => { const c = document.createElement('canvas'), g = c.getContext('webgl2') || c.getContext('webgl'); if (!g) return 'no WebGL'; const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }).catch(() => null)
+  const software = (name) => !name || /swiftshader|software|llvmpipe|basic render/i.test(name)
+  let browser, backend = gl
+  try { browser = await launch(gl) }
+  catch (e) {
+    if (gl !== '--use-angle=swiftshader') { console.log('GPU backend would not start; retrying on the CPU (SwiftShader).'); browser = await launch('--use-angle=swiftshader').catch(() => null); if (browser) backend = '--use-angle=swiftshader' }
+    if (!browser) { console.error(`FAIL: the rendering browser could not start (${String(e.message).split('\n')[0]}). Set PUPPETEER_EXECUTABLE_PATH to your Chrome/Edge exe, or run: node setup.mjs   (it installs a browser), then run the same command again.`); process.exit(1) }
+  }
+  let page = await browser.newPage()
+  let used = await renderer(page)
+  // The GPU flag can be ignored on a machine with no usable driver: check what really drew the frames, and retry deliberately.
+  if (software(used) && backend !== '--use-angle=swiftshader') {
+    console.log(`GPU: none (${used}) - retrying on the CPU (SwiftShader).`)
+    await browser.close()
+    browser = await launch('--use-angle=swiftshader').catch(() => null)
+    if (!browser) { console.error('FAIL: the rendering browser could not start.'); process.exit(1) }
+    backend = '--use-angle=swiftshader'; page = await browser.newPage(); used = await renderer(page)
+  }
+  console.log(software(used) ? `GPU: none - frames are drawn on the CPU (${used})` : `GPU: ${used}`)
+  if (cmd === 'gpu') { console.log(`backend: ${backend}`); await browser.close(); server.close(); process.exit(0) }
   // Missing optional files (no voice yet, favicon) show up as 404s: not worth reporting.
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) console.error('[page]', m.text()); else if (m.text().startsWith('MOVED:')) console.log(m.text()) })   // MOVED: someone placed inside a prop (game.js)
   page.on('pageerror', (e) => console.error('[page]', e.message))
